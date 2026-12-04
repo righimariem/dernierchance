@@ -2,7 +2,7 @@
 import pandas as pd
 
 # Load dataset
-df = pd.read_csv("../data/bank-additional-full.csv", sep=";")
+df = pd.read_csv("C:/Users/Toma/Desktop/tekupIng4/ML/bank_marketing_ml/data/bank-additional-full.csv", sep=";")
 
 # 1. Check unknown values
 print("========== UNKNOWN VALUES ==========")
