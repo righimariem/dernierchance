@@ -98,3 +98,13 @@ model_rf.fit(X_train, y_train)
 
 print("Les trois modèles ont été entraînés avec succès.")
 
+# =====================================================
+# 7. PREDICTION
+# =====================================================
+
+# Prédictions avec les trois modèles
+y_pred_lr = model_lr.predict(X_test)
+y_pred_dt = model_dt.predict(X_test)
+y_pred_rf = model_rf.predict(X_test)
+
+print("Les prédictions ont été effectuées avec succès.")
