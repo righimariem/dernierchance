@@ -108,3 +108,57 @@ y_pred_dt = model_dt.predict(X_test)
 y_pred_rf = model_rf.predict(X_test)
 
 print("Les prédictions ont été effectuées avec succès.")
+
+# =====================================================
+# 8. EVALUATION DES MODELES
+# =====================================================
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
+    classification_report
+)
+
+# Fonction pour évaluer un modèle
+def evaluate_model(name, y_true, y_pred):
+
+    print("\n======================================")
+    print("Evaluation du modele :", name)
+    print("======================================")
+
+    # Calcul des indicateurs
+    accuracy = accuracy_score(y_true, y_pred)
+    precision = precision_score(y_true, y_pred, zero_division=0)
+    recall = recall_score(y_true, y_pred, zero_division=0)
+    f1 = f1_score(y_true, y_pred, zero_division=0)
+
+    # Affichage des résultats
+    print("Accuracy :", round(accuracy, 4))
+    print("Precision:", round(precision, 4))
+    print("Recall   :", round(recall, 4))
+    print("F1-score :", round(f1, 4))
+
+    # Affichage de la matrice de confusion
+    print("\nMatrice de confusion :")
+    print(confusion_matrix(y_true, y_pred))
+
+    # Rapport détaillé
+    print("\nRapport de classification :")
+    print(classification_report(
+        y_true,
+        y_pred,
+        target_names=["No", "Yes"],
+        zero_division=0 #évite une erreur ou un avertissement si un modèle ne prédit aucun exemple d'une classe.
+    ))
+
+
+# Evaluation de chaque modèle
+evaluate_model("Logistic Regression", y_test, y_pred_lr)
+
+evaluate_model("Decision Tree", y_test, y_pred_dt)
+
+evaluate_model("Random Forest", y_test, y_pred_rf)
+
