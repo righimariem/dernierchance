@@ -162,3 +162,20 @@ evaluate_model("Decision Tree", y_test, y_pred_dt)
 
 evaluate_model("Random Forest", y_test, y_pred_rf)
 
+# =====================================================
+# 9. MODELE BASELINE
+# =====================================================
+
+from sklearn.dummy import DummyClassifier
+
+# Création du modèle Baseline
+baseline = DummyClassifier(strategy="most_frequent")
+
+# Entraînement du modèle
+baseline.fit(X_train, y_train)
+
+# Prédictions sur les données de test
+y_pred_baseline = baseline.predict(X_test)
+
+# Evaluation
+evaluate_model("Baseline", y_test, y_pred_baseline)
