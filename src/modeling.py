@@ -61,6 +61,13 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 
+from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.svm import SVC
+
+from sklearn.utils.class_weight import compute_sample_weight
+from scipy import sparse
+
 # =====================================================
 # 5. CREATION DES MODELES
 # =====================================================
@@ -87,6 +94,49 @@ model_rf = RandomForestClassifier(
     n_jobs=-1
 )
 
+# Modèle 4 : Gradient Boosting
+model_gb = GradientBoostingClassifier(
+    n_estimators=100,
+    learning_rate=0.1,
+    max_depth=3, #Limite la profondeur de chaque arbre à 3 niveaux.
+    random_state=42
+)
+
+# Modèle 5 : KNN
+model_knn = KNeighborsClassifier(
+    n_neighbors=5, #Utilise les 5 voisins les plus proches.
+    weights="distance" #Les voisins les plus proches ont davantage d'influence sur la prédiction.
+)
+
+# Modèle 6 : SVM
+model_svm = SVC(
+    kernel="rbf",
+    C=1.0,
+    gamma="scale",
+    class_weight="balanced",
+    random_state=42
+)
+
+# =====================================================
+# 12. PREPARATION DES DONNEES POUR GRADIENT BOOSTING
+# =====================================================
+
+# Vérifier si les données sont sous forme de matrice creuse
+if sparse.issparse(X_train):
+    X_train_gb = X_train.toarray()
+    X_test_gb = X_test.toarray()
+else:
+    X_train_gb = X_train
+    X_test_gb = X_test
+
+# Calculer les poids pour équilibrer les classes
+sample_weights = compute_sample_weight(
+    class_weight="balanced",
+    y=y_train
+)
+
+
+
 # =====================================================
 # 6. ENTRAINEMENT DES MODELES
 # =====================================================
@@ -96,7 +146,21 @@ model_lr.fit(X_train, y_train)
 model_dt.fit(X_train, y_train)
 model_rf.fit(X_train, y_train)
 
-print("Les trois modèles ont été entraînés avec succès.")
+# Entraîner Gradient Boosting avec les poids des classes
+model_gb.fit(
+    X_train_gb,
+    y_train,
+    sample_weight=sample_weights
+)
+
+# Entraîner KNN
+model_knn.fit(X_train, y_train)
+
+# Entraîner SVM
+model_svm.fit(X_train, y_train)
+
+print("Les trois nouveaux modèles ont été entraînés avec succès.")
+print("Les modèles ont été entraînés avec succès.")
 
 # =====================================================
 # 7. PREDICTION
@@ -106,6 +170,19 @@ print("Les trois modèles ont été entraînés avec succès.")
 y_pred_lr = model_lr.predict(X_test)
 y_pred_dt = model_dt.predict(X_test)
 y_pred_rf = model_rf.predict(X_test)
+
+# Gradient Boosting
+y_pred_gb = model_gb.predict(X_test_gb)
+
+# KNN
+y_pred_knn = model_knn.predict(X_test)
+
+# SVM
+y_pred_svm = model_svm.predict(X_test)
+
+print("Les prédictions des nouveaux modèles ont été effectuées.")
+
+
 
 print("Les prédictions ont été effectuées avec succès.")
 
@@ -162,6 +239,16 @@ evaluate_model("Decision Tree", y_test, y_pred_dt)
 
 evaluate_model("Random Forest", y_test, y_pred_rf)
 
+
+evaluate_model("Gradient Boosting", y_test, y_pred_gb)
+
+evaluate_model("KNN", y_test, y_pred_knn)
+
+evaluate_model("SVM", y_test, y_pred_svm)
+
+
+
+
 # =====================================================
 # 9. MODELE BASELINE
 # =====================================================
@@ -179,3 +266,49 @@ y_pred_baseline = baseline.predict(X_test)
 
 # Evaluation
 evaluate_model("Baseline", y_test, y_pred_baseline)
+
+# =====================================================
+# 16. COMPARAISON DE TOUS LES MODELES
+# =====================================================
+
+# Regrouper les prédictions des sept modèles
+models_predictions = {
+    "Baseline": y_pred_baseline,
+    "Logistic Regression": y_pred_lr,
+    "Decision Tree": y_pred_dt,
+    "Random Forest": y_pred_rf,
+    "Gradient Boosting": y_pred_gb,
+    "KNN": y_pred_knn,
+    "SVM": y_pred_svm
+}
+
+# Liste pour stocker les résultats
+results = []
+
+# Calculer les indicateurs de chaque modèle
+for name, predictions in models_predictions.items():
+
+    results.append({
+        "Model": name,
+        "Accuracy": accuracy_score(y_test, predictions),
+        "Precision": precision_score(y_test, predictions, zero_division=0),
+        "Recall": recall_score(y_test, predictions, zero_division=0),
+        "F1-score": f1_score(y_test, predictions, zero_division=0)
+    })
+
+# Créer le tableau comparatif
+results_df = pd.DataFrame(results)
+
+# Afficher les résultats
+print("\nCOMPARAISON DES SEPT MODELES")
+print(results_df.round(4))
+
+# Sauvegarder les résultats
+RESULTS_DIR = os.path.join(BASE_DIR, "reports")
+
+results_df.to_csv(
+    os.path.join(RESULTS_DIR, "model_comparison.csv"),
+    index=False
+)
+
+print("\nLes résultats ont été sauvegardés avec succès.")
