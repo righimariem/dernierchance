@@ -69,8 +69,13 @@ client.interceptors.response.use(
 
 export const getHealth = () => client.get("/health").then((response) => response.data);
 
-export const getModelInfo = () =>
-  client.get("/model-info").then((response) => response.data);
+export const getModels = () =>
+  client.get("/models").then((response) => response.data);
+
+export const getModelInfo = (model) =>
+  client
+    .get("/model-info", { params: model ? { model } : {} })
+    .then((response) => response.data);
 
 export const getAnalyticsOverview = (params = {}) =>
   client.get("/analytics/overview", { params }).then((response) => response.data);
@@ -78,8 +83,10 @@ export const getAnalyticsOverview = (params = {}) =>
 export const getModelPerformance = () =>
   client.get("/model-performance").then((response) => response.data);
 
-export const predictSubscription = (payload) =>
-  client.post("/predict", payload).then((response) => response.data);
+export const predictSubscription = (payload, model) =>
+  client
+    .post("/predict", model ? { ...payload, model } : payload)
+    .then((response) => response.data);
 
 export const getPredictions = (params = {}) =>
   client.get("/predictions", { params }).then((response) => response.data);

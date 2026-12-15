@@ -32,13 +32,16 @@ logger = logging.getLogger("bankpredict")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    state = model_service.reload_artifacts()
+    registry = model_service.reload_artifacts()
     history_service.init_db()
-    logger.info("Artifacts loaded once at startup — status: %s", state.status_text)
-    if not state.ready:
+    logger.info(
+        "Artifacts loaded once at startup — ready models: %s",
+        ", ".join(registry.ready_keys) or "none",
+    )
+    if not registry.ready:
         logger.warning(
-            "Prediction endpoint will answer 503 until the classifier artifact exists at %s",
-            config.MODEL_PATH,
+            "Prediction endpoint will answer 503 until a classifier artifact exists in %s",
+            config.PROJECT_ROOT / "models",
         )
     yield
 
@@ -62,15 +65,30 @@ app.add_middleware(
 )
 
 
-def _not_ready_detail() -> dict:
-    state = model_service.get_state()
+def _not_ready_detail(model_key: Optional[str] = None) -> dict:
+    state = model_service.get_state(model_key)
+    if state is None:
+        return {
+            "code": "unknown_model",
+            "message": f"Unknown model '{model_key}'.",
+            "available": list(config.MODELS),
+        }
     return {
         "code": "model_not_ready",
         "message": state.model_error
         or state.preprocessor_error
         or "Model artifacts are not loaded.",
+        "model": state.key,
         "model_loaded": state.model is not None,
         "preprocessor_loaded": state.preprocessor is not None,
+    }
+
+
+def _unknown_model_detail(model_key: str) -> dict:
+    return {
+        "code": "unknown_model",
+        "message": f"Unknown model '{model_key}'.",
+        "available": list(config.MODELS),
     }
 
 
@@ -97,12 +115,28 @@ def health() -> HealthResponse:
 
 
 @app.get(
+    f"{config.API_PREFIX}/models",
+    tags=["meta"],
+    summary="The four models exposed by the API",
+)
+def list_models() -> dict:
+    return {
+        "default": config.DEFAULT_MODEL,
+        "models": model_service.registry.summary(),
+    }
+
+
+@app.get(
     f"{config.API_PREFIX}/model-info",
     response_model=ModelInfoResponse,
     tags=["meta"],
 )
-def model_info() -> ModelInfoResponse:
-    state = model_service.get_state()
+def model_info(
+    model: Optional[str] = Query(None, description="Model key (see /api/models)"),
+) -> ModelInfoResponse:
+    state = model_service.get_state(model)
+    if state is None:
+        raise HTTPException(status_code=400, detail=_unknown_model_detail(model))
     information = state.describe()
 
     metrics_available: list = []
@@ -115,6 +149,9 @@ def model_info() -> ModelInfoResponse:
         information["messages"].append(str(exc))
 
     return ModelInfoResponse(
+        model_key=information["model_key"],
+        label=information["label"],
+        kind=information["kind"],
         model_name=information["model_name"],
         model_version=information["model_version"],
         model_loaded=information["model_loaded"],
@@ -177,14 +214,17 @@ def model_performance():
     },
 )
 def create_prediction(payload: PredictionRequest) -> PredictionResponse:
-    state = model_service.get_state()
+    model_key = payload.model or config.DEFAULT_MODEL
+    state = model_service.get_state(model_key)
+    if state is None:
+        raise HTTPException(status_code=400, detail=_unknown_model_detail(model_key))
     if not state.ready:
-        raise HTTPException(status_code=503, detail=_not_ready_detail())
+        raise HTTPException(status_code=503, detail=_not_ready_detail(model_key))
 
     try:
-        result = prediction_service.predict(payload)
+        result = prediction_service.predict(payload, model_key)
     except ModelNotReadyError as exc:
-        raise HTTPException(status_code=503, detail=_not_ready_detail()) from exc
+        raise HTTPException(status_code=503, detail=_not_ready_detail(model_key)) from exc
     except Exception as exc:  # noqa: BLE001
         logger.exception("Prediction failed")
         raise HTTPException(
@@ -207,8 +247,13 @@ def create_prediction(payload: PredictionRequest) -> PredictionResponse:
         prediction=result["prediction"],
         predicted_label=result["predicted_label"],
         model_name=result["model_name"],
+        model_key=result["model_key"],
+        kind=result["kind"],
         probability=round(result["probability"], 6)
         if result["probability"] is not None
+        else None,
+        decision_score=round(result["decision_score"], 6)
+        if result["decision_score"] is not None
         else None,
     )
 

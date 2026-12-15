@@ -1,8 +1,8 @@
 """Loading and introspection of the persisted ML artifacts.
 
-The classifier is loaded once at application startup. When the artifact is
-missing the service stays in a clearly "not ready" state: it never falls back
-to a fake model or to simulated predictions.
+Four models are loaded once at application startup. When an artifact is missing
+its state stays clearly "not ready": the API never falls back to a fake model or
+to simulated predictions.
 """
 
 import json
@@ -19,10 +19,10 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.pipeline import Pipeline
 
 from config import (
+    DEFAULT_MODEL,
     FEATURE_COLUMNS,
-    MODEL_METADATA_PATH,
+    MODELS,
     MODEL_NAME_OVERRIDE,
-    MODEL_PATH,
     PREPROCESSOR_PATH,
 )
 
@@ -38,6 +38,7 @@ _FRIENDLY_NAMES = {
     "SVC": "SVM",
     "LinearSVC": "SVM",
     "NuSVC": "SVM",
+    "OneClassSVM": "SVM One-Class",
     "CalibratedClassifierCV": "Calibrated classifier",
     "XGBClassifier": "XGBoost",
     "LGBMClassifier": "LightGBM",
@@ -47,6 +48,10 @@ _FRIENDLY_NAMES = {
 
 class ModelNotReadyError(RuntimeError):
     """Raised when a prediction is requested without a loaded model."""
+
+
+class UnknownModelError(RuntimeError):
+    """Raised when the requested model key is not in the registry."""
 
 
 def _iso(mtime: Optional[float]) -> Optional[str]:
@@ -78,7 +83,9 @@ def _friendly_name(model) -> str:
     return name
 
 
-def _read_metadata(path: Path) -> dict:
+def _read_metadata(path: Optional[Path]) -> dict:
+    if path is None:
+        return {}
     try:
         if path.is_file():
             with path.open("r", encoding="utf-8") as handle:
@@ -108,15 +115,20 @@ def _preprocessor_columns(preprocessor) -> list:
 
 
 class ModelState:
-    """In-memory holder for the artifacts loaded at startup."""
+    """In-memory holder for one model and the shared preprocessor."""
 
-    def __init__(self) -> None:
+    def __init__(self, key: str, spec: dict) -> None:
+        self.key = key
+        self.label = spec["label"]
+        self.kind = spec["kind"]
+        self.model_path: Path = spec["path"]
+        self.metadata_path: Optional[Path] = spec.get("metadata")
+        self.default_threshold = spec.get("threshold")
+        self.preprocessor_path: Path = PREPROCESSOR_PATH
         self.model = None
         self.preprocessor = None
         self.model_name: Optional[str] = None
         self.model_version: Optional[str] = None
-        self.model_path: Path = MODEL_PATH
-        self.preprocessor_path: Path = PREPROCESSOR_PATH
         self.model_error: Optional[str] = None
         self.preprocessor_error: Optional[str] = None
         self.model_modified_at: Optional[str] = None
@@ -158,14 +170,13 @@ class ModelState:
             "joblib": joblib.__version__,
         }
 
-    def load(self) -> "ModelState":
-        """(Re)load preprocessor + classifier from disk. Never raises."""
+    def load(self, preprocessor=None, preprocessor_error=None,
+             preprocessor_columns=None) -> "ModelState":
+        """(Re)load this model. The preprocessor is shared by all models."""
         self._refresh_libraries()
         self.messages = []
         self.model = None
-        self.preprocessor = None
         self.model_error = None
-        self.preprocessor_error = None
         self.supports_probability = False
         self.probability_method = None
         self.calibrated_probabilities = False
@@ -173,66 +184,33 @@ class ModelState:
         self.model_name = None
         self.model_version = None
         self.trained_at = None
-
-        self._load_preprocessor()
+        self.preprocessor = preprocessor
+        self.preprocessor_error = preprocessor_error
+        self.preprocessor_columns = list(preprocessor_columns or [])
         self._load_model()
         self._check_feature_alignment()
         return self
 
-    def _load_preprocessor(self) -> None:
-        self.preprocessor_path = PREPROCESSOR_PATH
-        if not PREPROCESSOR_PATH.is_file():
-            self.preprocessor_error = f"Preprocessor artifact not found: {PREPROCESSOR_PATH}"
-            self.messages.append(self.preprocessor_error)
-            logger.error(self.preprocessor_error)
-            return
-        try:
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                self.preprocessor = joblib.load(PREPROCESSOR_PATH)
-            version_warning = any(
-                "InconsistentVersionWarning" in type(warning.message).__name__
-                for warning in caught
-            )
-            if version_warning:
-                self.messages.append(
-                    "The preprocessor was pickled with a different scikit-learn "
-                    "patch version; verify the installed version matches the one "
-                    "used for training before trusting predictions."
-                )
-            self.preprocessor_columns = _preprocessor_columns(self.preprocessor)
-            logger.info(
-                "Preprocessor loaded from %s (%d input features)",
-                PREPROCESSOR_PATH,
-                len(self.preprocessor_columns),
-            )
-        except Exception as exc:  # noqa: BLE001 - keep the API alive
-            self.preprocessor = None
-            self.preprocessor_error = f"Could not load preprocessor: {exc}"
-            self.messages.append(self.preprocessor_error)
-            logger.exception("Failed to load preprocessor")
-
     def _load_model(self) -> None:
-        self.model_path = MODEL_PATH
-        if not MODEL_PATH.is_file():
+        if not self.model_path.is_file():
             self.model_error = (
-                f"Trained classifier not found at {MODEL_PATH}. "
-                "Train/tune the model, then save it there (joblib.dump) or point "
-                "BANK_MODEL_PATH at the artifact. Predictions stay disabled until then."
+                f"Trained classifier not found at {self.model_path}. "
+                "Run modeling/train_model_suite.py or point the model path "
+                "at an existing artifact. Predictions stay disabled until then."
             )
             self.messages.append(self.model_error)
             logger.warning(self.model_error)
             return
         try:
-            self.model = joblib.load(MODEL_PATH)
+            self.model = joblib.load(self.model_path)
         except Exception as exc:  # noqa: BLE001
             self.model = None
             self.model_error = f"Could not load classifier: {exc}"
             self.messages.append(self.model_error)
-            logger.exception("Failed to load classifier")
+            logger.exception("Failed to load classifier %s", self.model_path)
             return
 
-        metadata = _read_metadata(MODEL_METADATA_PATH)
+        metadata = _read_metadata(self.metadata_path)
         estimator, calibrated = _unwrap(self.model)
         self.calibrated_probabilities = calibrated
         self.model_name = (
@@ -248,10 +226,8 @@ class ModelState:
         )
         self.trained_at = metadata.get("trained_at") or metadata.get("created_at") or None
         self.decision_threshold = self._read_threshold(metadata)
-        if not self.model_version:
-            self.messages.append(
-                "No model metadata file found; model version is reported as unknown."
-            )
+        if self.decision_threshold is None:
+            self.decision_threshold = self.default_threshold
 
         self.supports_probability = callable(getattr(self.model, "predict_proba", None))
         if self.supports_probability:
@@ -261,17 +237,18 @@ class ModelState:
         else:
             self.probability_method = None
             self.messages.append(
-                "The loaded classifier exposes no predict_proba; probability stays null "
+                "This estimator exposes no predict_proba; probability stays null "
                 "(decision_function scores are never reported as probabilities)."
             )
 
         try:
-            self.model_modified_at = _iso(MODEL_PATH.stat().st_mtime)
+            self.model_modified_at = _iso(self.model_path.stat().st_mtime)
         except OSError:
             self.model_modified_at = None
         logger.info(
-            "Model loaded from %s -> %s (probability: %s)",
-            MODEL_PATH,
+            "Model '%s' loaded from %s -> %s (probability: %s)",
+            self.key,
+            self.model_path,
             self.model_name,
             self.probability_method or "unavailable",
         )
@@ -311,6 +288,9 @@ class ModelState:
 
     def describe(self) -> dict:
         return {
+            "model_key": self.key,
+            "label": self.label,
+            "kind": self.kind,
             "model_name": self.model_name,
             "model_version": self.model_version,
             "model_loaded": self.model is not None,
@@ -331,12 +311,97 @@ class ModelState:
         }
 
 
-state = ModelState()
+class ModelRegistry:
+    """Holds the shared preprocessor and one state per model."""
+
+    def __init__(self) -> None:
+        self.preprocessor = None
+        self.preprocessor_error: Optional[str] = None
+        self.preprocessor_columns: list = []
+        self.states: dict = {}
+        self.messages: list = []
+        self.libraries: dict = {}
+
+    @property
+    def ready(self) -> bool:
+        return any(state.ready for state in self.states.values())
+
+    @property
+    def ready_keys(self) -> list:
+        return [key for key, state in self.states.items() if state.ready]
+
+    def get(self, model_key: Optional[str] = None) -> Optional[ModelState]:
+        return self.states.get(model_key or DEFAULT_MODEL)
+
+    def load(self) -> "ModelRegistry":
+        self.messages = []
+        self._load_preprocessor()
+        self.states = {}
+        for key, spec in MODELS.items():
+            state = ModelState(key, spec)
+            state.load(self.preprocessor, self.preprocessor_error,
+                       self.preprocessor_columns)
+            self.states[key] = state
+        return self
+
+    def _load_preprocessor(self) -> None:
+        self.preprocessor = None
+        self.preprocessor_error = None
+        self.preprocessor_columns = []
+        if not PREPROCESSOR_PATH.is_file():
+            self.preprocessor_error = f"Preprocessor artifact not found: {PREPROCESSOR_PATH}"
+            self.messages.append(self.preprocessor_error)
+            logger.error(self.preprocessor_error)
+            return
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.preprocessor = joblib.load(PREPROCESSOR_PATH)
+            version_warning = any(
+                "InconsistentVersionWarning" in type(warning.message).__name__
+                for warning in caught
+            )
+            if version_warning:
+                self.messages.append(
+                    "The preprocessor was pickled with a different scikit-learn "
+                    "patch version; verify the installed version matches the one "
+                    "used for training before trusting predictions."
+                )
+            self.preprocessor_columns = _preprocessor_columns(self.preprocessor)
+            logger.info(
+                "Preprocessor loaded from %s (%d input features)",
+                PREPROCESSOR_PATH,
+                len(self.preprocessor_columns),
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the API alive
+            self.preprocessor = None
+            self.preprocessor_error = f"Could not load preprocessor: {exc}"
+            self.messages.append(self.preprocessor_error)
+            logger.exception("Failed to load preprocessor")
+
+    def summary(self) -> list:
+        return [
+            {
+                "key": key,
+                "label": state.label,
+                "kind": state.kind,
+                "model_name": state.model_name,
+                "model_version": state.model_version,
+                "loaded": state.ready,
+                "supports_probability": state.supports_probability,
+                "decision_threshold": state.decision_threshold,
+                "model_path": str(state.model_path),
+            }
+            for key, state in self.states.items()
+        ]
 
 
-def get_state() -> ModelState:
-    return state
+registry = ModelRegistry()
 
 
-def reload_artifacts() -> ModelState:
-    return state.load()
+def get_state(model_key: Optional[str] = None) -> Optional[ModelState]:
+    return registry.get(model_key)
+
+
+def reload_artifacts() -> ModelRegistry:
+    return registry.load()

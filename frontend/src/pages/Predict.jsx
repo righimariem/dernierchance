@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,9 +14,9 @@ import {
   XCircle,
 } from "lucide-react";
 
-import { getModelInfo, predictSubscription } from "../services/api";
+import { getModelInfo, getModels, predictSubscription } from "../services/api";
 import useApiQuery from "../hooks/useApiQuery";
-import { Badge, ErrorPanel, Spinner } from "../components/ui";
+import { Badge, ErrorPanel, SectionCard, Spinner } from "../components/ui";
 import { formatPercent } from "../lib/format";
 import {
   CONTACT_OPTIONS,
@@ -96,12 +96,28 @@ function FormSection({ icon: Icon, step, title, description, children }) {
 }
 
 export default function Predict() {
-  const infoFetcher = useCallback(() => getModelInfo(), []);
+  const catalogFetcher = useCallback(() => getModels(), []);
+  const { data: catalog, error: catalogError } = useApiQuery(catalogFetcher);
+
+  const [modelKey, setModelKey] = useState("");
+  useEffect(() => {
+    if (catalog?.default && !modelKey) setModelKey(catalog.default);
+  }, [catalog, modelKey]);
+
+  const infoFetcher = useCallback(
+    () => (modelKey ? getModelInfo(modelKey) : Promise.resolve(null)),
+    [modelKey],
+  );
   const {
     data: info,
     loading: infoLoading,
     error: infoError,
-  } = useApiQuery(infoFetcher);
+    reload: reloadInfo,
+  } = useApiQuery(infoFetcher, { immediate: false });
+
+  useEffect(() => {
+    if (modelKey) reloadInfo();
+  }, [modelKey, reloadInfo]);
 
   const [values, setValues] = useState(FORM_DEFAULTS);
   const [errors, setErrors] = useState({});
@@ -110,6 +126,7 @@ export default function Predict() {
   const [pending, setPending] = useState(false);
   const resultRef = useRef(null);
 
+  const selectedModel = catalog?.models?.find((entry) => entry.key === modelKey) || null;
   const modelLoaded = Boolean(info?.model_loaded && info?.preprocessor_loaded);
 
   const updateField = (name) => (event) => {
@@ -158,7 +175,7 @@ export default function Predict() {
     setSubmitError(null);
     setResult(null);
     try {
-      const prediction = await predictSubscription(buildPredictionPayload(values));
+      const prediction = await predictSubscription(buildPredictionPayload(values), modelKey);
       setResult(prediction);
       requestAnimationFrame(() => {
         resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -202,6 +219,51 @@ export default function Predict() {
           </div>
         </div>
       ) : null}
+
+      {catalogError ? (
+        <ErrorPanel error={catalogError} title="Could not read the model list" />
+      ) : null}
+
+      <SectionCard
+        title="Model"
+        subtitle="Choose the classifier that scores this customer"
+        action={<Badge tone="navy">{catalog?.models?.length ?? 4} models</Badge>}
+      >
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {(catalog?.models ?? []).map((entry) => {
+            const active = entry.key === modelKey;
+            return (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={() => setModelKey(entry.key)}
+                className={`rounded-xl border px-3 py-3 text-left transition ${
+                  active
+                    ? "border-aqua-500 bg-aqua-500/10"
+                    : "border-mist-200 bg-white hover:border-mist-300"
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-navy-900">{entry.label}</span>
+                  <span
+                    className={`size-2 shrink-0 rounded-full ${
+                      entry.loaded ? "bg-aqua-500" : "bg-amber-400"
+                    }`}
+                  />
+                </span>
+                <span className="mt-1 block text-[11px] text-ink-500">
+                  {entry.kind === "oneclass" ? "Trained on NO only" : "Trained on NO and YES"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-xs leading-relaxed text-ink-500">
+          {selectedModel?.kind === "oneclass"
+            ? "The One-Class SVM learns the NO profile only. A customer outside that profile is flagged YES."
+            : "This supervised model learns from both classes. The API returns its probability when the estimator provides one."}
+        </p>
+      </SectionCard>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
         <form id="prediction-form" onSubmit={handleSubmit} className="space-y-5">
@@ -479,6 +541,14 @@ export default function Predict() {
                           className="h-full rounded-full bg-aqua-500 transition-all duration-700"
                           style={{ width: `${Math.min(100, result.probability * 100)}%` }}
                         />
+                      </div>
+                    ) : null}
+                    {result.decision_score !== null && result.decision_score !== undefined ? (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-ink-500">Decision score</span>
+                        <span className="font-semibold text-navy-900">
+                          {result.decision_score.toFixed(3)}
+                        </span>
                       </div>
                     ) : null}
                     <p className="flex items-center gap-1.5 border-t border-dashed border-mist-200 pt-2.5 text-[11px] text-ink-500">

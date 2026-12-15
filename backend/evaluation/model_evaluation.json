@@ -1,118 +1,78 @@
 {
   "status": "final",
-  "label": "Final evaluation after hyperparameter tuning and cut-off optimisation",
-  "evaluated_at": "2026-12-05T22:21:04+00:00",
-  "note": "Every score below was produced by backend/scripts/improve_model.py (second pass): targeted grid search on the training split, decision cut-off chosen on out-of-fold predictions, then a single evaluation on the held-out test set (n = 8,236). The shipped model (Random Forest) predicts yes when probability >= 0.221; rows whose threshold is 0.5 keep the default sklearn cut-off.",
-  "tuning": {
-    "method": "GridSearchCV, scored by the best F1 on each candidate's precision/recall curve",
-    "cv": "StratifiedKFold(n_splits=5, shuffle=True, random_state=42)",
-    "threshold_selection": "argmax F1 over the out-of-fold precision/recall curve of the training split",
-    "models": {
-      "Random Forest": {
-        "best_params": {
-          "class_weight": null,
-          "max_features": "sqrt",
-          "min_samples_leaf": 6
-        },
-        "curve_f1": 0.504238,
-        "out_of_fold_f1": 0.503551,
-        "decision_threshold": 0.2207
-      },
-      "Extra Trees": {
-        "best_params": {
-          "class_weight": null,
-          "max_features": "sqrt",
-          "min_samples_leaf": 4
-        },
-        "curve_f1": 0.497489,
-        "out_of_fold_f1": 0.494201,
-        "decision_threshold": 0.2326
-      },
-      "Histogram Gradient Boosting": {
-        "best_params": {
-          "class_weight": "balanced",
-          "l2_regularization": 1.0,
-          "learning_rate": 0.05,
-          "max_leaf_nodes": 63
-        },
-        "curve_f1": 0.501403,
-        "out_of_fold_f1": 0.497733,
-        "decision_threshold": 0.6556
-      },
-      "Logistic Regression": {
-        "best_params": {
-          "C": 10.0,
-          "class_weight": "balanced",
-          "solver": "lbfgs"
-        },
-        "curve_f1": 0.489557,
-        "out_of_fold_f1": 0.486789,
-        "decision_threshold": 0.6652
-      }
+  "label": "Final evaluation of the 4 models exposed by the API",
+  "evaluated_at": "2026-12-14T20:31:05+00:00",
+  "note": "Produced by backend/scripts/train_model_suite.py on the held-out test set (n = 8,236). Random Forest is the tuned artifact (cut-off 0.221); Logistic Regression and the binary SVM use the default 0.5 cut-off; the One-Class SVM is trained on the NO class only and flags a customer as YES when it falls outside the learned boundary.",
+  "metrics_scope": "Held-out test set",
+  "test_set": {
+    "observations": 8236,
+    "positives": 928,
+    "negatives": 7308
+  },
+  "confusion_matrices": {
+    "Random Forest": {
+      "tn": 6696,
+      "fp": 612,
+      "fn": 376,
+      "tp": 552,
+      "source": "Held-out test set, n = 8,236"
     },
-    "selected_model": "Random Forest",
-    "selection_metric": "out-of-fold F1 at the tuned cut-off",
-    "previous_pass": {
-      "method": "GridSearchCV",
-      "scoring": "f1",
-      "cv": "StratifiedKFold(n_splits=5, shuffle=True, random_state=42)",
-      "models": {
-        "Logistic Regression": {
-          "best_params": {
-            "C": 10.0,
-            "class_weight": "balanced",
-            "solver": "lbfgs"
-          },
-          "cv_f1": 0.451081,
-          "candidates": 3
-        },
-        "Random Forest": {
-          "best_params": {
-            "class_weight": "balanced_subsample",
-            "max_depth": null,
-            "max_features": "sqrt",
-            "min_samples_leaf": 3,
-            "n_estimators": 300
-          },
-          "cv_f1": 0.493039,
-          "candidates": 16
-        },
-        "Histogram Gradient Boosting": {
-          "best_params": {
-            "class_weight": "balanced",
-            "l2_regularization": 1.0,
-            "learning_rate": 0.05,
-            "max_iter": 400,
-            "max_leaf_nodes": 31
-          },
-          "cv_f1": 0.476645,
-          "candidates": 8
-        },
-        "KNN": {
-          "best_params": {
-            "n_neighbors": 15,
-            "p": 2,
-            "weights": "distance"
-          },
-          "cv_f1": 0.355776,
-          "candidates": 2
-        },
-        "SVM": {
-          "best_params": {
-            "C": 1.0,
-            "class_weight": "balanced",
-            "gamma": 0.05,
-            "kernel": "rbf"
-          },
-          "cv_f1": 0.476332,
-          "candidates": 4,
-          "tuning_sample": 12000
-        }
-      },
-      "selected_model": "Random Forest",
-      "selection_metric": "cross-validated F1"
+    "Logistic Regression": {
+      "tn": 6243,
+      "fp": 1065,
+      "fn": 329,
+      "tp": 599,
+      "source": "Held-out test set, n = 8,236"
+    },
+    "SVM (binary)": {
+      "tn": 6475,
+      "fp": 833,
+      "fn": 339,
+      "tp": 589,
+      "source": "Held-out test set, n = 8,236"
+    },
+    "SVM One-Class (trained on NO)": {
+      "tn": 5843,
+      "fp": 1465,
+      "fn": 398,
+      "tp": 530,
+      "source": "Held-out test set, n = 8,236"
     }
   },
+  "models": [
+    {
+      "name": "Random Forest",
+      "accuracy": 0.880039,
+      "precision": 0.474227,
+      "recall": 0.594828,
+      "f1": 0.527725,
+      "threshold": 0.220694
+    },
+    {
+      "name": "Logistic Regression",
+      "accuracy": 0.830743,
+      "precision": 0.359976,
+      "recall": 0.645474,
+      "f1": 0.462191,
+      "threshold": 0.5
+    },
+    {
+      "name": "SVM (binary)",
+      "accuracy": 0.857698,
+      "precision": 0.414205,
+      "recall": 0.634698,
+      "f1": 0.501277,
+      "threshold": "sign"
+    },
+    {
+      "name": "SVM One-Class (trained on NO)",
+      "accuracy": 0.773798,
+      "precision": 0.265664,
+      "recall": 0.571121,
+      "f1": 0.362641,
+      "threshold": "sign"
+    }
+  ],
   "cross_validation": {
     "model": "Random Forest",
     "folds": 5,
@@ -127,140 +87,5 @@
     "f1": 0.503635,
     "f1_std": 0.013976
   },
-  "confusion_matrices": {
-    "Decision Tree": {
-      "tn": 6644,
-      "fp": 664,
-      "fn": 620,
-      "tp": 308,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Gradient Boosting": {
-      "tn": 6287,
-      "fp": 1021,
-      "fn": 321,
-      "tp": 607,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Baseline": {
-      "tn": 7308,
-      "fp": 0,
-      "fn": 928,
-      "tp": 0,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "SVM": {
-      "tn": 6475,
-      "fp": 833,
-      "fn": 339,
-      "tp": 589,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Logistic Regression": {
-      "tn": 6669,
-      "fp": 639,
-      "fn": 403,
-      "tp": 525,
-      "threshold": 0.665,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Random Forest": {
-      "tn": 6696,
-      "fp": 612,
-      "fn": 376,
-      "tp": 552,
-      "threshold": 0.221,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Histogram Gradient Boosting": {
-      "tn": 6696,
-      "fp": 612,
-      "fn": 377,
-      "tp": 551,
-      "threshold": 0.656,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "KNN": {
-      "tn": 7074,
-      "fp": 234,
-      "fn": 671,
-      "tp": 257,
-      "source": "Held-out test set, n = 8,236"
-    },
-    "Extra Trees": {
-      "tn": 6716,
-      "fp": 592,
-      "fn": 390,
-      "tp": 538,
-      "threshold": 0.233,
-      "source": "Held-out test set, n = 8,236"
-    }
-  },
-  "probability_note": "Probabilities come from predict_proba only (out-of-fold for the cut-off, in-sample-free for the test metrics). SVM decision_function scores are never reported as probabilities.",
-  "models": [
-    {
-      "name": "Logistic Regression",
-      "accuracy": 0.873482,
-      "precision": 0.451031,
-      "recall": 0.565733,
-      "f1": 0.501912,
-      "threshold": 0.665
-    },
-    {
-      "name": "Decision Tree",
-      "accuracy": 0.844099,
-      "precision": 0.316872,
-      "recall": 0.331897,
-      "f1": 0.324211,
-      "threshold": 0.5
-    },
-    {
-      "name": "Random Forest",
-      "accuracy": 0.880039,
-      "precision": 0.474227,
-      "recall": 0.594828,
-      "f1": 0.527725,
-      "threshold": 0.221
-    },
-    {
-      "name": "Gradient Boosting",
-      "accuracy": 0.837057,
-      "precision": 0.37285,
-      "recall": 0.654095,
-      "f1": 0.474961,
-      "threshold": 0.5
-    },
-    {
-      "name": "Extra Trees",
-      "accuracy": 0.880767,
-      "precision": 0.476106,
-      "recall": 0.579741,
-      "f1": 0.522838,
-      "threshold": 0.233
-    },
-    {
-      "name": "KNN",
-      "accuracy": 0.890117,
-      "precision": 0.523422,
-      "recall": 0.27694,
-      "f1": 0.362227,
-      "threshold": 0.5
-    },
-    {
-      "name": "SVM",
-      "accuracy": 0.857698,
-      "precision": 0.414205,
-      "recall": 0.634698,
-      "f1": 0.501277,
-      "threshold": 0.5
-    },
-    {
-      "name": "Histogram Gradient Boosting",
-      "accuracy": 0.879917,
-      "precision": 0.473775,
-      "recall": 0.59375,
-      "f1": 0.527021,
-      "threshold": 0.656
-    }
-  ]
+  "probability_note": "Probabilities come from predict_proba only. The binary SVM and the One-Class SVM expose decision_function scores, never probabilities."
 }

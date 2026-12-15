@@ -15,11 +15,23 @@ predict whether a customer will subscribe to a term deposit (`yes` / `no`) **bef
 ```
 bank_marketing_ml/
 ├── data/                          # UCI data + prepared splits (existing)
-├── src/                           # existing ML pipeline (untouched)
+├── src/                           # data pipeline: cleaning, EDA, split, preprocessing
+├── modeling/                      # ALL model code (read modeling/README.md)
+│   ├── README.md                  # reading order and role of each file
+│   ├── common.py                  # repeated steps: paths, loading, metrics, JSON
+│   ├── models.py                  # every model definition and tuning setting
+│   ├── compare_models.py          # trains and compares the 8 initial models
+│   ├── tune_model.py              # pass 1: grid search + final evaluation
+│   ├── improve_model.py           # pass 2: refine + decision threshold
+│   ├── train_model_suite.py       # trains the 4 models exposed by the API
+│   └── export_model.py            # OPTIONAL helper to produce an untuned artifact
 ├── models/
 │   ├── preprocessor.joblib        # existing saved preprocessor (used by the API)
 │   ├── best_model.joblib          # tuned Random Forest produced by the script below
-│   └── best_model_metadata.json   # name, version, hyperparameters, test metrics
+│   ├── best_model_metadata.json   # name, version, hyperparameters, test metrics
+│   ├── logistic_regression.joblib # supervised model (train_model_suite.py)
+│   ├── svm_binary.joblib          # supervised SVM, RBF (train_model_suite.py)
+│   └── svm_oneclass.joblib        # One-Class SVM trained on the NO class only
 ├── reports/
 │   └── model_comparison.csv       # test-set metrics read by /api/model-performance
 ├── backend/
@@ -30,9 +42,6 @@ bank_marketing_ml/
 │   ├── .env.example
 │   ├── evaluation/
 │   │   └── model_evaluation.json  # status (initial/final), CV, confusion matrix
-│   ├── scripts/
-│   │   ├── tune_model.py          # grid search + final evaluation (produced the artifact)
-│   │   └── export_model.py        # OPTIONAL helper to produce an untuned artifact
 │   ├── services/
 │   │   ├── model_service.py       # loads artifacts once at startup
 │   │   ├── prediction_service.py  # DataFrame -> preprocessor -> classifier
@@ -128,8 +137,8 @@ Re-run the tuning script whenever the data or the search space changes (it refus
 existing artifacts unless `--force` is passed):
 
 ```bash
-python backend/scripts/tune_model.py --force      # first pass: pick the best family
-python backend/scripts/improve_model.py --force   # second pass: refine + tune the cut-off
+python modeling/tune_model.py --force      # first pass: pick the best family
+python modeling/improve_model.py --force   # second pass: refine + tune the cut-off
 ```
 
 Or plug in your own estimator:
@@ -164,19 +173,19 @@ Or plug in your own estimator:
 
 ### Optional: temporary artifact for a demo
 
-`backend/scripts/export_model.py` fits one of the **initial, untuned** configurations from
-`src/modeling.py` on the existing processed matrices and saves it plus metrics. It is opt-in,
-never runs automatically, and refuses to overwrite an existing file unless `--force` is given:
+`modeling/export_model.py` fits one of the **initial, untuned** configurations from
+`modeling/models.py` (`EXPORT_BUILDERS`) on the existing processed matrices and saves it plus
+metrics. It is opt-in, never runs automatically, and refuses to overwrite an existing file
+unless `--force` is given:
 
 ```bash
-cd backend
-python scripts/export_model.py --model logistic_regression
+python modeling/export_model.py --model logistic_regression
 # or: --model svm --with-probability
 ```
 
 ### How the shipped model was produced
 
-`backend/scripts/tune_model.py` (the only script that wrote files in `models/` and `reports/`):
+`modeling/tune_model.py` (the only script that wrote files in `models/` and `reports/`):
 
 1. loads the processed matrices and labels produced by the existing pipeline
    (`data/processed/*.joblib`) — the saved preprocessor is reused, never refitted;
@@ -190,7 +199,7 @@ python scripts/export_model.py --model logistic_regression
    `backend/evaluation/model_evaluation.json` (`status: "final"`, tuning grid, CV block and
    confusion matrices).
 
-A second pass, `backend/scripts/improve_model.py`, then squeezed the result further without
+A second pass, `modeling/improve_model.py`, then squeezed the result further without
 touching the pipeline:
 
 1. re-searches a neighbourhood of the four best families (Random Forest, Extra Trees,
@@ -236,7 +245,8 @@ The shipped Random Forest exposes `predict_proba` natively, e.g.:
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/health` | API availability **and** model readiness (`ok` / `degraded`) |
-| GET | `/api/model-info` | Model name/version, artifact paths, features, probability support |
+| GET | `/api/models` | The four models: key, label, kind, readiness, probability support |
+| GET | `/api/model-info` | Model name/version, artifact paths, features, probability support (`?model=`) |
 | POST | `/api/predict` | Score the 19 features with the saved pipeline (503 without a model) |
 | GET | `/api/analytics/overview` | Live Pandas statistics from `data/bank_marketing_clean.csv` (`?refresh=true` bypasses the cache) |
 | GET | `/api/model-performance` | Real metrics from `reports/model_comparison.csv` + evaluation JSON |
@@ -244,6 +254,21 @@ The shipped Random Forest exposes `predict_proba` natively, e.g.:
 | GET | `/api/predictions/{id}` | One stored prediction, with the customer input |
 | DELETE | `/api/predictions/{id}` | Delete one record |
 | DELETE | `/api/predictions` | Clear the history |
+
+### Choosing the model
+
+`POST /api/predict` accepts an optional `model` key. The four keys are:
+
+| Key | Model | Trained on | Output |
+|---|---|---|---|
+| `random_forest` (default) | Random Forest | NO + YES | probability |
+| `logistic_regression` | Logistic Regression | NO + YES | probability |
+| `svm_binary` | SVM (RBF) | NO + YES | decision score |
+| `svm_oneclass` | SVM One-Class | **NO only** | decision score |
+
+The Predict page shows one card per model and sends the chosen key with the payload.
+`svm_oneclass` follows the One-Class rule: `+1` = normal (NO), `-1` = anomaly (YES).
+An unknown key returns **400** with `code: "unknown_model"`.
 
 ### Prediction payload
 
@@ -312,25 +337,20 @@ Two files hold the reported metrics:
    probability note. Set `"status": "final"` (and the final numbers) once tuning is complete;
    the Model Performance page then switches from the amber "initial" banner to "final".
 
-Current state of this repository (**final**, produced by `backend/scripts/improve_model.py`).
-Each row is measured on the same 8,236-row test set at that model's own tuned cut-off
-(`Threshold`), except the rows carried over from the first pass, which use the default 0.5:
+Current state of this repository (**final**, produced by `modeling/train_model_suite.py`).
+The API exposes exactly four models. Each row is measured on the same 8,236-row test set:
 
 | Model | Accuracy | Precision | Recall | F1 | Threshold |
 |---|---|---|---|---|---|
-| **Random Forest** (saved) | **88.00%** | **47.42%** | **59.48%** | **52.77%** | 0.221 |
-| Histogram Gradient Boosting | 87.99% | 47.38% | 59.38% | 52.70% | 0.656 |
-| Extra Trees | 88.08% | 47.61% | 57.97% | 52.28% | 0.233 |
-| Logistic Regression | 87.35% | 45.10% | 56.57% | 50.19% | 0.665 |
-| SVM (RBF, C=1, gamma=0.05) | 85.77% | 41.42% | 63.47% | 50.13% | 0.500 |
-| Gradient Boosting | 83.71% | 37.29% | 65.41% | 47.50% | 0.500 |
-| KNN (15, distance) | 89.01% | 52.34% | 27.69% | 36.22% | 0.500 |
-| Decision Tree | 84.41% | 31.69% | 33.19% | 32.42% | 0.500 |
-| Baseline (majority class) | 88.73% | 0.00% | 0.00% | 0.00% | — |
+| **Random Forest** (default) | **88.00%** | **47.42%** | **59.48%** | **52.77%** | 0.221 |
+| SVM (binary, RBF) | 85.77% | 41.42% | 63.47% | 50.13% | sign |
+| Logistic Regression | 83.07% | 36.00% | 64.55% | 46.22% | 0.500 |
+| SVM One-Class (trained on NO) | 77.38% | 26.57% | 57.11% | 36.26% | sign |
 
 Saved model: `RandomForestClassifier(n_estimators=400, min_samples_leaf=6, max_features="sqrt",
 class_weight=None)`, 5-fold out-of-fold F1 = 50.36% at cut-off 0.2207, confusion matrix on the
-test set `tn=6696, fp=612, fn=376, tp=552`.
+test set `tn=6696, fp=612, fn=376, tp=552`. The One-Class SVM uses `nu = 0.21` and is fitted on
+the 29,229 NO rows of the training split only.
 
 Progress of the three runs, best model each time: untuned SVM F1 **49.98%** → first tuning pass
 Random Forest F1 **51.19%** (accuracy 87.54%) → second pass **52.77%** (accuracy 88.00%,

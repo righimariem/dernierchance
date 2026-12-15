@@ -14,128 +14,47 @@ writes the real results to:
 Nothing is simulated: every number written comes from an actual fit/score on
 the real dataset. Run from the repository root:
 
-    python backend/scripts/tune_model.py [--force] [--quick]
+    python modeling/tune_model.py [--force] [--quick]
 """
 
 import argparse
-import json
-import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    confusion_matrix,
-    f1_score,
-    precision_score,
-    recall_score,
-)
+from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_validate, train_test_split
-from sklearn.neighbors import KNeighborsClassifier
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.class_weight import compute_sample_weight
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-MODELS_DIR = PROJECT_ROOT / "models"
-REPORTS_DIR = PROJECT_ROOT / "reports"
-EVALUATION_PATH = PROJECT_ROOT / "backend" / "evaluation" / "model_evaluation.json"
+from common import (
+    EVALUATION_PATH,
+    MODELS_DIR,
+    REPORTS_DIR,
+    SEED,
+    load_processed,
+    log,
+    metrics_of,
+    refuse_existing,
+    rounded,
+    timestamp,
+    version_stamp,
+    write_json,
+)
+from models import SVM_GRID, TUNING_SEARCHES
 
-SEED = 42
 CV = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
 SCORING = ["accuracy", "precision", "recall", "f1"]
-
-
-def log(message):
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
-
-
-def metrics_of(estimator, x, y):
-    predictions = estimator.predict(x)
-    matrix = confusion_matrix(y, predictions, labels=[0, 1])
-    return {
-        "accuracy": float(accuracy_score(y, predictions)),
-        "precision": float(precision_score(y, predictions, zero_division=0)),
-        "recall": float(recall_score(y, predictions, zero_division=0)),
-        "f1": float(f1_score(y, predictions, zero_division=0)),
-        "tn": int(matrix[0][0]),
-        "fp": int(matrix[0][1]),
-        "fn": int(matrix[1][0]),
-        "tp": int(matrix[1][1]),
-    }
-
-
-def tidy(values):
-    return {key: round(value, 6) for key, value in values.items()}
-
-
-def rounded_metrics(entry):
-    return {key: round(entry[key], 6) for key in ("accuracy", "precision", "recall", "f1")}
-
-
-# --------------------------------------------------------------------------- #
-# Search spaces
-# --------------------------------------------------------------------------- #
-
-SEARCHES = {
-    "Logistic Regression": (
-        LogisticRegression(max_iter=3000, random_state=SEED),
-        {
-            "C": [0.1, 1.0, 10.0],
-            "class_weight": ["balanced"],
-            "solver": ["lbfgs"],
-        },
-    ),
-    "Random Forest": (
-        RandomForestClassifier(random_state=SEED, n_jobs=1),
-        {
-            "n_estimators": [300],
-            "max_depth": [None, 24],
-            "min_samples_leaf": [1, 3],
-            "max_features": ["sqrt", 0.4],
-            "class_weight": ["balanced_subsample", "balanced"],
-        },
-    ),
-    "Histogram Gradient Boosting": (
-        HistGradientBoostingClassifier(random_state=SEED),
-        {
-            "learning_rate": [0.05, 0.1],
-            "max_iter": [400],
-            "max_leaf_nodes": [31, 63],
-            "l2_regularization": [0.0, 1.0],
-            "class_weight": ["balanced"],
-        },
-    ),
-    "KNN": (
-        KNeighborsClassifier(),
-        {
-            "n_neighbors": [15, 31],
-            "weights": ["distance"],
-            "p": [2],
-        },
-    ),
-}
-
-SVM_GRID = {
-    "C": [1.0, 10.0],
-    "gamma": ["scale", 0.05],
-    "kernel": ["rbf"],
-    "class_weight": ["balanced"],
-}
 
 
 def grid_search(x, y, quick):
     """Run every grid search and return (cv_results_by_model, fitted_by_model)."""
     results, fitted = {}, {}
-    for name, (estimator, grid) in SEARCHES.items():
+    for name, (estimator, grid) in TUNING_SEARCHES.items():
         if quick:
             grid = {key: values[:1] for key, values in grid.items()}
         started = time.time()
@@ -208,8 +127,6 @@ def extra_models(x, y, x_test, y_test):
     tree.fit(x, y)
     entries["Decision Tree"] = metrics_of(tree, x_test, y_test)
 
-    from sklearn.ensemble import GradientBoostingClassifier
-
     boost = GradientBoostingClassifier(
         n_estimators=100, learning_rate=0.1, max_depth=3, random_state=SEED
     )
@@ -261,14 +178,10 @@ def main() -> int:
     args = parser.parse_args()
 
     output = args.output.resolve()
-    if output.exists() and not args.force:
-        print(f"Refusing to overwrite existing artifact: {output}", file=sys.stderr)
+    if not args.force and refuse_existing(output):
         return 1
 
-    x_train = joblib.load(PROCESSED_DIR / "X_train_processed.joblib")
-    y_train = joblib.load(PROCESSED_DIR / "y_train_processed.joblib")
-    x_test = joblib.load(PROCESSED_DIR / "X_test_processed.joblib")
-    y_test = joblib.load(PROCESSED_DIR / "y_test_processed.joblib")
+    x_train, y_train, x_test, y_test = load_processed()
     log(f"Train {x_train.shape} / test {x_test.shape} / positive rate {y_train.mean():.4f}")
 
     cv_results, fitted = grid_search(x_train, y_train, args.quick)
@@ -316,8 +229,8 @@ def main() -> int:
         test_metrics[winner] = metrics_of(winner_model, x_test, y_test)
 
     model_metrics = test_metrics[winner]
-    version = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    trained_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    version = version_stamp()
+    trained_at = timestamp()
 
     output.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(winner_model, output, compress=3)
@@ -329,7 +242,7 @@ def main() -> int:
         "selection_metric": "cross-validated F1 (5-fold, training split)",
         "hyperparameters": cv_results[winner]["best_params"],
         "cv_f1": round(cv_results[winner]["cv_f1"], 6),
-        "metrics": rounded_metrics(model_metrics),
+        "metrics": rounded(model_metrics),
         "confusion_matrix": {
             "tn": model_metrics["tn"],
             "fp": model_metrics["fp"],
@@ -342,12 +255,12 @@ def main() -> int:
             "features": int(x_train.shape[1]),
         },
         "note": (
-            "Trained with backend/scripts/tune_model.py on the existing "
+            "Trained with modeling/tune_model.py on the existing "
             "preprocessor artifact; metrics are measured on the held-out test set."
         ),
     }
     metadata_path = output.with_name(f"{output.stem}_metadata.json")
-    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    write_json(metadata_path, metadata)
     log(f"Saved model    -> {output}")
     log(f"Saved metadata -> {metadata_path}")
 
@@ -391,7 +304,7 @@ def main() -> int:
         "label": "Final evaluation after hyperparameter tuning",
         "evaluated_at": trained_at,
         "note": (
-            "Every score below was produced by backend/scripts/tune_model.py: grid "
+            "Every score below was produced by modeling/tune_model.py: grid "
             "search with 5-fold stratified cross-validation on the training split, "
             "then a single evaluation on the held-out test set "
             f"(n = {int(x_test.shape[0]):,}). The test set was never used for model "
@@ -438,13 +351,12 @@ def main() -> int:
             + " SVM decision_function scores are never reported as probabilities."
         ),
         "models": [
-            {"name": name, **rounded_metrics(test_metrics[name])}
+            {"name": name, **rounded(test_metrics[name])}
             for name in ordered_names
             if name != "Baseline"
         ],
     }
-    EVALUATION_PATH.parent.mkdir(parents=True, exist_ok=True)
-    EVALUATION_PATH.write_text(json.dumps(evaluation, indent=2), encoding="utf-8")
+    write_json(EVALUATION_PATH, evaluation)
     log(f"Saved evaluation -> {EVALUATION_PATH}")
     return 0
 

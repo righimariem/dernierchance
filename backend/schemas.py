@@ -46,6 +46,13 @@ class PredictionRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    # Which of the four models scores this customer (see GET /api/models).
+    model: Optional[str] = Field(
+        None,
+        description="Model key: random_forest, logistic_regression, svm_binary "
+                    "or svm_oneclass. Defaults to random_forest.",
+    )
+
     # Personal information
     age: int = Field(..., ge=17, le=100, description="Customer age in years")
     job: Job
@@ -104,7 +111,10 @@ class PredictionResponse(BaseModel):
     prediction: int
     predicted_label: Literal["yes", "no"]
     model_name: str
+    model_key: Optional[str] = None
+    kind: Optional[str] = None
     probability: Optional[float] = None
+    decision_score: Optional[float] = None
 
 
 class HealthResponse(BaseModel):
@@ -116,6 +126,9 @@ class HealthResponse(BaseModel):
 
 
 class ModelInfoResponse(BaseModel):
+    model_key: Optional[str] = None
+    label: Optional[str] = None
+    kind: Optional[str] = None
     model_name: Optional[str]
     model_version: Optional[str]
     model_loaded: bool

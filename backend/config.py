@@ -63,6 +63,43 @@ MODEL_METADATA_PATH = _resolve(
 )
 MODEL_NAME_OVERRIDE = os.getenv("BANK_MODEL_NAME") or None
 
+# ---------------------------------------------------------- 4 models ------
+# The API exposes exactly four models. Each entry is loaded once at startup.
+# `kind` tells the prediction service how to read the estimator output:
+#   binary   -> predict / predict_proba (classes 0 and 1)
+#   oneclass -> +1 = normal (NO), -1 = anomaly (YES), trained on NO only
+MODELS = {
+    "random_forest": {
+        "label": "Random Forest",
+        "kind": "binary",
+        "path": MODEL_PATH,
+        "metadata": MODEL_METADATA_PATH,
+        "threshold": None,  # read from the metadata sidecar (0.2207)
+    },
+    "logistic_regression": {
+        "label": "Logistic Regression",
+        "kind": "binary",
+        "path": PROJECT_ROOT / "models" / "logistic_regression.joblib",
+        "metadata": None,
+        "threshold": 0.5,
+    },
+    "svm_binary": {
+        "label": "SVM (binary)",
+        "kind": "binary",
+        "path": PROJECT_ROOT / "models" / "svm_binary.joblib",
+        "metadata": None,
+        "threshold": 0.5,
+    },
+    "svm_oneclass": {
+        "label": "SVM One-Class (trained on NO)",
+        "kind": "oneclass",
+        "path": PROJECT_ROOT / "models" / "svm_oneclass.joblib",
+        "metadata": None,
+        "threshold": None,
+    },
+}
+DEFAULT_MODEL = "random_forest"
+
 MODEL_COMPARISON_PATH = _resolve(
     "BANK_MODEL_COMPARISON_PATH",
     PROJECT_ROOT / "reports" / "model_comparison.csv",

@@ -24,49 +24,40 @@ This script
 Nothing is simulated: every number printed or saved comes from a real fit.
 The existing preprocessor / processed matrices are reused as-is.
 
-    python backend/scripts/improve_model.py [--force]
+    python modeling/improve_model.py [--force]
 """
 
 import argparse
 import json
-import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.ensemble import (
-    ExtraTreesClassifier,
-    HistGradientBoostingClassifier,
-    RandomForestClassifier,
-)
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    confusion_matrix,
-    f1_score,
-    precision_recall_curve,
-    precision_score,
-    recall_score,
-)
+from sklearn.metrics import precision_recall_curve
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.svm import SVC
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-MODELS_DIR = PROJECT_ROOT / "models"
-REPORTS_DIR = PROJECT_ROOT / "reports"
-EVALUATION_PATH = PROJECT_ROOT / "backend" / "evaluation" / "model_evaluation.json"
-COMPARISON_PATH = REPORTS_DIR / "model_comparison.csv"
+from common import (
+    COMPARISON_PATH,
+    EVALUATION_PATH,
+    MODELS_DIR,
+    SEED,
+    load_processed,
+    log,
+    metrics_at,
+    read_json,
+    refuse_existing,
+    rounded,
+    timestamp,
+    version_stamp,
+    write_json,
+)
+from models import IMPROVEMENT_FAMILIES
 
-SEED = 42
 N_SPLITS = 5
-
-
-def log(message):
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -94,25 +85,6 @@ def curve_f1_scorer(estimator, x, y):
     return best_f1_from_curve(y, scores)[0]
 
 
-def metrics_at(y_true, scores, threshold):
-    predictions = (scores >= threshold).astype(int)
-    matrix = confusion_matrix(y_true, predictions, labels=[0, 1])
-    return {
-        "accuracy": float(accuracy_score(y_true, predictions)),
-        "precision": float(precision_score(y_true, predictions, zero_division=0)),
-        "recall": float(recall_score(y_true, predictions, zero_division=0)),
-        "f1": float(f1_score(y_true, predictions, zero_division=0)),
-        "tn": int(matrix[0][0]),
-        "fp": int(matrix[0][1]),
-        "fn": int(matrix[1][0]),
-        "tp": int(matrix[1][1]),
-    }
-
-
-def rounded(entry, keys=("accuracy", "precision", "recall", "f1")):
-    return {key: round(entry[key], 6) for key in keys}
-
-
 def take(x, indices):
     """Row-wise slicing that works for both DataFrames and sparse/dense arrays."""
     if hasattr(x, "iloc"):
@@ -120,49 +92,7 @@ def take(x, indices):
     return x[indices]
 
 
-# --------------------------------------------------------------------------- #
-# Search spaces (neighbourhood of the first-pass winners)
-# --------------------------------------------------------------------------- #
-
-FAMILIES = {
-    "Random Forest": (
-        RandomForestClassifier(random_state=SEED, n_jobs=1, n_estimators=400),
-        {
-            "min_samples_leaf": [3, 6],
-            "max_features": ["sqrt"],
-            "class_weight": ["balanced_subsample", None],
-        },
-        [
-            {"min_samples_leaf": 3, "max_features": 0.3, "class_weight": "balanced_subsample"},
-            {"min_samples_leaf": 6, "max_features": 0.3, "class_weight": "balanced_subsample"},
-        ],
-    ),
-    "Extra Trees": (
-        ExtraTreesClassifier(random_state=SEED, n_jobs=1, n_estimators=400),
-        {
-            "min_samples_leaf": [1, 4],
-            "max_features": ["sqrt"],
-            "class_weight": ["balanced_subsample", None],
-        },
-        [],
-    ),
-    "Histogram Gradient Boosting": (
-        HistGradientBoostingClassifier(random_state=SEED, max_iter=500),
-        {
-            "learning_rate": [0.05, 0.08],
-            "max_leaf_nodes": [31, 63],
-            "l2_regularization": [1.0],
-            "class_weight": ["balanced"],
-        },
-        [],
-    ),
-    "Logistic Regression": (
-        LogisticRegression(max_iter=3000, random_state=SEED),
-        {"C": [10.0, 100.0], "class_weight": ["balanced"], "solver": ["lbfgs"]},
-        [],
-    ),
-}
-
+# Search spaces are in modeling/models.py (IMPROVEMENT_FAMILIES).
 # Not re-searched: kept from the first pass so the comparison table stays complete.
 KEPT_MODELS = ["Baseline", "Decision Tree", "Gradient Boosting", "KNN", "SVM"]
 
@@ -228,14 +158,10 @@ def main() -> int:
     args = parser.parse_args()
 
     output = args.output.resolve()
-    if output.exists() and not args.force:
-        print(f"Refusing to overwrite existing artifact: {output}", file=sys.stderr)
+    if not args.force and refuse_existing(output):
         return 1
 
-    x_train = joblib.load(PROCESSED_DIR / "X_train_processed.joblib")
-    y_train = np.asarray(joblib.load(PROCESSED_DIR / "y_train_processed.joblib")).ravel()
-    x_test = joblib.load(PROCESSED_DIR / "X_test_processed.joblib")
-    y_test = np.asarray(joblib.load(PROCESSED_DIR / "y_test_processed.joblib")).ravel()
+    x_train, y_train, x_test, y_test = load_processed()
     log(
         f"Train {x_train.shape} / test {x_test.shape} / "
         f"positive rate {y_train.mean():.4f} / type {type(x_train).__name__}"
@@ -244,7 +170,7 @@ def main() -> int:
     folds = list(StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED).split(x_train, y_train))
 
     searched, oof = {}, {}
-    for name, (estimator, grid, extra) in FAMILIES.items():
+    for name, (estimator, grid, extra) in IMPROVEMENT_FAMILIES.items():
         search = search_family(name, estimator, grid, extra, x_train, y_train, folds)
         searched[name] = search
 
@@ -298,8 +224,8 @@ def main() -> int:
         )
 
     # ------------------------------------------------------------- artifacts --
-    version = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    trained_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    version = version_stamp()
+    trained_at = timestamp()
     output.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(final_model, output, compress=3)
 
@@ -332,13 +258,13 @@ def main() -> int:
             "features": int(x_train.shape[1]),
         },
         "note": (
-            "Trained with backend/scripts/improve_model.py on the existing preprocessor "
+            "Trained with modeling/improve_model.py on the existing preprocessor "
             "artifact; predictions use `probability >= decision_threshold`. Metrics are "
             "measured on the held-out test set."
         ),
     }
     metadata_path = output.with_name(f"{output.stem}_metadata.json")
-    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    write_json(metadata_path, metadata)
     log(f"Saved model    -> {output}")
     log(f"Saved metadata -> {metadata_path}")
 
@@ -383,12 +309,7 @@ def main() -> int:
     log(f"Saved comparison -> {COMPARISON_PATH}")
     print(comparison.round(4).to_string(index=False), flush=True)
 
-    previous_evaluation = {}
-    if EVALUATION_PATH.is_file():
-        try:
-            previous_evaluation = json.loads(EVALUATION_PATH.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            previous_evaluation = {}
+    previous_evaluation = read_json(EVALUATION_PATH)
 
     confusion = dict(previous_evaluation.get("confusion_matrices") or {})
     for name, payload in family_rows.items():
@@ -424,7 +345,7 @@ def main() -> int:
         "label": "Final evaluation after hyperparameter tuning and cut-off optimisation",
         "evaluated_at": trained_at,
         "note": (
-            "Every score below was produced by backend/scripts/improve_model.py (second "
+            "Every score below was produced by modeling/improve_model.py (second "
             "pass): targeted grid search on the training split, decision cut-off chosen "
             "on out-of-fold predictions, then a single evaluation on the held-out test "
             f"set (n = {int(x_test.shape[0]):,}). The shipped model ({winner}) predicts "
@@ -465,8 +386,7 @@ def main() -> int:
         ),
         "models": models_payload,
     }
-    EVALUATION_PATH.parent.mkdir(parents=True, exist_ok=True)
-    EVALUATION_PATH.write_text(json.dumps(evaluation, indent=2), encoding="utf-8")
+    write_json(EVALUATION_PATH, evaluation)
     log(f"Saved evaluation -> {EVALUATION_PATH}")
 
     summary = {
